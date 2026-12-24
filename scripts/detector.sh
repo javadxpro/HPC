@@ -138,6 +138,42 @@ detect_gpu_caps() {
 }
 
 # ----------------------------------------------------------------------
+# ROM / device identity
+# ----------------------------------------------------------------------
+
+# Is this a Xiaomi-family STOCK rom (MIUI / HyperOS)?
+#
+# Deliberately property-based, not brand-based: a Xiaomi phone running
+# LineageOS also reports manufacturer=xiaomi, but it has none of MIUI's
+# thermal/perf stack, so "manufacturer" would misclassify AOSP roms.
+# The stock roms always set ro.miui.ui.version.name (e.g. "V14.0.5.0"
+# on MIUI 14, "V816" on HyperOS); HyperOS additionally sets
+# ro.mi.os.version.name.
+detect_miui() {
+    [ -n "$(getprop ro.miui.ui.version.name 2>/dev/null)" ] && return 0
+    [ -n "$(getprop ro.mi.os.version.name 2>/dev/null)" ] && return 0
+    return 1
+}
+
+detect_miui_version() {
+    _mv=$(getprop ro.miui.ui.version.name 2>/dev/null)
+    [ -n "$_mv" ] || _mv=$(getprop ro.mi.os.version.name 2>/dev/null)
+    [ -n "$_mv" ] && printf '%s' "$_mv"
+}
+
+# POCO X3 Pro hardware: codename vayu (global) / bhima (India), model
+# M2102J20SG / M2102J20SI. Snapdragon 860 (SM8150-AC), Adreno 640.
+device_is_vayu() {
+    case "$(getprop ro.product.device 2>/dev/null)" in
+        vayu|bhima) return 0 ;;
+    esac
+    case "$(getprop ro.product.model 2>/dev/null)" in
+        M2102J20SG|M2102J20SI) return 0 ;;
+    esac
+    return 1
+}
+
+# ----------------------------------------------------------------------
 # Thermal
 # ----------------------------------------------------------------------
 
@@ -317,6 +353,8 @@ run_detection() {
     _sched=$(detect_sched_knobs)
     _stune=$(detect_stune 2>/dev/null)
     _batt=$(detect_battery_path 2>/dev/null)
+    _miui=0; detect_miui && _miui=1
+    _vayu=0; device_is_vayu && _vayu=1
 
     {
         printf '# HPC capability snapshot - generated %s\n' "$(date 2>/dev/null)"
@@ -335,6 +373,8 @@ run_detection() {
         printf 'SCHED_KNOBS="%s"\n'    "$_sched"
         printf 'STUNE_PATH="%s"\n'     "$_stune"
         printf 'BATTERY_PATH="%s"\n'   "$_batt"
+        printf 'ROM_MIUI=%s\n'         "$_miui"
+        printf 'DEVICE_VAYU=%s\n'      "$_vayu"
     } >"$HPC_CAPS" 2>/dev/null
 
     chmod 0600 "$HPC_CAPS" 2>/dev/null

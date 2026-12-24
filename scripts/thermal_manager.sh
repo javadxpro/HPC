@@ -59,6 +59,23 @@ thermal_classify() {
     _tc_crit="${TEMP_CRITICAL:-60}"
     _tc_h="${THERMAL_HYST:-4}"
 
+    # MIUI/HyperOS owns a SECOND, skin-temperature-driven throttle
+    # (vendor thermal-engine + PowerKeeper/game tuner). The gaming
+    # profiles carry junction thresholds of 68/76/82C: HPC would sail
+    # along in "NORMAL" while MIUI is already slamming the clocks on
+    # skin temp - two controllers fighting, a hot phone and sawtooth
+    # frame times. On MIUI cap HPC's own ladder so HPC eases off
+    # BEFORE MIUI has to. The caps sit above the balanced (46/53/60)
+    # and performance (50/58/64) ladders, so only the gaming profiles
+    # are affected, and everything stays well below kernel trip
+    # points. HPC_MIUI_THERMAL_CAP=0 restores the profile values.
+    if [ "${HPC_MIUI_THERMAL_CAP:-1}" = "1" ] && \
+       command -v detect_miui >/dev/null 2>&1 && detect_miui; then
+        [ "$_tc_warm" -gt 58 ] && _tc_warm=58
+        [ "$_tc_hot" -gt 64 ] && _tc_hot=64
+        [ "$_tc_crit" -gt 70 ] && _tc_crit=70
+    fi
+
     # Current state decides which edge applies.
     _tc_cur=$(thermal_get_state)
 
@@ -86,9 +103,93 @@ thermal_classify() {
     fi
 }
 
-# Apply a ceiling reduction as a percentage of each policy's hardware max.
-# This only ever lowers scaling_max_freq; it never raises it above what
-# the active profile allows, and never touches thermal driver nodes.
+# Write CPU floors for every policy from a percent-of-hardware-range
+# value (0 = hardware minimum). Floors are where the heat hides: a
+# ladder that only lowers CEILINGS leaves a gaming profile's 25-40%
+# floor pinned even at CRITICAL, so the cores/GPU can never drop
+# between frames and the ROM's own thermal daemon (MIUI's, say) ends
+# up fighting our floor writes. --no-verify + a debug note mirror
+# apply_cpu: another owner may legitimately hold a floor higher, and
+# that is logged once per change, not warned about on every tick.
+_thermal_cpu_floors() {
+    _tcf_pct="$1"
+    for _pol in $(detect_policies); do
+        [ -f "$_pol/scaling_min_freq" ] || continue
+        _hwmax=$(read_node "$_pol/cpuinfo_max_freq" 2>/dev/null)
+        _hwmin=$(read_node "$_pol/cpuinfo_min_freq" 2>/dev/null)
+        case "$_hwmax" in ''|*[!0-9]*) continue ;; esac
+        case "$_hwmin" in ''|*[!0-9]*) continue ;; esac
+        if [ "$_tcf_pct" -le 0 ]; then
+            _target="$_hwmin"
+        else
+            _target=$(( _hwmin + (_hwmax - _hwmin) * _tcf_pct / 100 ))
+            _target=$(snap_to_available "$_pol" "$_target")
+        fi
+        safe_write "$_pol/scaling_min_freq" "$_target" --no-verify
+        _got=$(read_node "$_pol/scaling_min_freq" 2>/dev/null)
+        if [ -n "$_got" ] && [ "$_got" -gt "$_target" ] 2>/dev/null; then
+            log_debug "thermal: cpu floor held at $_got by another owner (wanted $_target)"
+        fi
+    done
+}
+
+# GPU counterpart of _thermal_cpu_floors: percent of the devfreq
+# frequency range, 0 = hardware minimum (GPU may power-gate again).
+_thermal_gpu_floors() {
+    _tgf_pct="$1"
+    _gpu="${GPU_PATH:-}"
+    [ -n "$_gpu" ] || _gpu=$(detect_gpu_path 2>/dev/null)
+    [ -n "$_gpu" ] && [ -d "$_gpu" ] || return 0
+    [ -f "$_gpu/devfreq/min_freq" ] || return 0
+    _list=$(read_node "$_gpu/devfreq/available_frequencies" 2>/dev/null)
+    [ -n "$_list" ] || _list=$(read_node "$_gpu/gpu_available_frequencies" 2>/dev/null)
+    [ -n "$_list" ] || return 0
+    _gmax=""; _gmin=""
+    for _f in $_list; do
+        case "$_f" in ''|*[!0-9]*) continue ;; esac
+        [ -z "$_gmax" ] && { _gmax="$_f"; _gmin="$_f"; continue; }
+        [ "$_f" -gt "$_gmax" ] && _gmax="$_f"
+        [ "$_f" -lt "$_gmin" ] && _gmin="$_f"
+    done
+    [ -n "$_gmax" ] || return 0
+    if [ "$_tgf_pct" -le 0 ]; then
+        _gtarget="$_gmin"
+    else
+        _gtarget=$(( _gmin + (_gmax - _gmin) * _tgf_pct / 100 ))
+    fi
+    safe_write "$_gpu/devfreq/min_freq" "$_gtarget" --no-verify
+    _got=$(read_node "$_gpu/devfreq/min_freq" 2>/dev/null)
+    if [ -n "$_got" ] && [ "$_got" -gt "$_gtarget" ] 2>/dev/null; then
+        log_debug "thermal: gpu floor held at $_got by another owner (wanted $_gtarget)"
+    fi
+}
+
+# Under thermal pressure, let the GPU power-gate between frames
+# again: cap a gaming profile's long idle_timer back to a stock-ish
+# 80ms. Restored from the profile at step 0. The driver may clamp
+# further - apply_gpu already documents that behaviour.
+_thermal_gpu_idle_cap() {
+    _gpu="${GPU_PATH:-}"
+    [ -n "$_gpu" ] || _gpu=$(detect_gpu_path 2>/dev/null)
+    [ -n "$_gpu" ] && [ -f "$_gpu/idle_timer" ] || return 0
+    case "${GPU_IDLE_TIMER:-}" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$GPU_IDLE_TIMER" -gt 80 ] && safe_write "$_gpu/idle_timer" 80 --no-verify
+    return 0
+}
+
+_thermal_gpu_idle_restore() {
+    _gpu="${GPU_PATH:-}"
+    [ -n "$_gpu" ] || _gpu=$(detect_gpu_path 2>/dev/null)
+    [ -n "$_gpu" ] && [ -f "$_gpu/idle_timer" ] || return 0
+    case "${GPU_IDLE_TIMER:-}" in ''|*[!0-9]*) return 0 ;; esac
+    safe_write "$_gpu/idle_timer" "$GPU_IDLE_TIMER" --no-verify
+    return 0
+}
+
+# Apply a thermal step: lower the ceilings HPC set (as a percentage of
+# each policy's hardware max) and release the floors/idle-timer the
+# profile raised. It never raises anything above what the active
+# profile allows, and never touches thermal driver nodes.
 thermal_apply_step() {
     _step="$1"
     case "$_step" in
@@ -101,8 +202,8 @@ thermal_apply_step() {
 
     # Step 0 means "hand control back to the profile".
     #
-    # Only the frequency CEILING needs restoring - that is the only thing
-    # thermal_apply_step ever touched. Calling reapply_current() here
+    # Only the frequency ceiling/floors (and GPU idle timer) need
+    # restoring - touching nothing else. Calling reapply_current() here
     # re-wrote the governor, every scheduler knob, every VM knob, the GPU
     # settings and the charge limit, on every single recovery. On a device
     # oscillating around a threshold that fired constantly and produced
@@ -140,6 +241,11 @@ thermal_apply_step() {
             fi
         fi
 
+        # Restore the floors (and GPU idle timer) the ladder lowered.
+        _thermal_cpu_floors "${CPU_MIN_PERCENT:-0}"
+        _thermal_gpu_floors "${GPU_MIN_PERCENT:-0}"
+        _thermal_gpu_idle_restore
+
         thermal_set_step 0
         return 0
     fi
@@ -160,6 +266,24 @@ thermal_apply_step() {
         _target=$(snap_to_available "$_pol" "$_target")
         safe_write "$_pol/scaling_max_freq" "$_target"
     done
+
+    # Floors: where the heat actually hides. A gaming profile pins
+    # 25-40% floors so clocks do not collapse between frames - exactly
+    # right for frametime, exactly wrong when hot. From WARM on, the
+    # CPU may drop to its hardware floor between frames; the GPU
+    # floor is halved at step 1 and released entirely at step 2+, and
+    # the GPU idle timer goes back to stock so it can power-gate.
+    # (Pre-v1.12.3 only ceilings moved and the floors stayed pinned:
+    # on MIUI 14 / POCO X3 Pro that meant HPC and MIUI's thermal
+    # daemon pushing the same nodes in opposite directions, with the
+    # phone hot the whole time.)
+    _thermal_cpu_floors 0
+    if [ "$_step" -ge 2 ]; then
+        _thermal_gpu_floors 0
+    else
+        _thermal_gpu_floors $(( ${GPU_MIN_PERCENT:-0} / 2 ))
+    fi
+    _thermal_gpu_idle_cap
 
     # Also ease the GPU ceiling at the harsher steps.
     if [ "$_step" -ge 2 ]; then

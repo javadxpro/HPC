@@ -120,6 +120,28 @@ hpc_init_config() {
                 ;;
         esac
     done
+
+    # v1.12.2 -> v1.12.3: battery_saver/longevity shipped with
+    # GFX_RENDERER=auto (force Vulkan HWUI on every apply - harmful
+    # on MIUI, see graphics_manager.sh). Seeded copies are only
+    # written when missing, so untouched copies still carry the old
+    # value. Refresh PRISTINE seeded copies (exact v1.12.x shipped
+    # SHA-1) to the new shipped file; a user-edited copy is theirs
+    # and is left alone. Idempotent: after the refresh the hash
+    # differs, so later boots do nothing.
+    for _gp in battery_saver longevity; do
+        [ -f "$HPC_DATA/profiles/$_gp.conf" ] || continue
+        [ -f "$HPC_MODDIR/config/profiles/$_gp.conf" ] || continue
+        _gp_ph=$(sha1sum "$HPC_DATA/profiles/$_gp.conf" 2>/dev/null | cut -d' ' -f1)
+        case "$_gp:$_gp_ph" in
+            battery_saver:1f091338ebdbf718691d8380e14fe5874766e485|\
+            longevity:a39468b5692801f6df5937a3eaf0933c83a0326f)
+                cp -f "$HPC_MODDIR/config/profiles/$_gp.conf" \
+                      "$HPC_DATA/profiles/$_gp.conf" 2>/dev/null
+                log_info "profile $_gp refreshed to v1.12.3 shipped copy (GFX_RENDERER=off)"
+                ;;
+        esac
+    done
 }
 
 # Add keys introduced by newer versions to an existing config, without

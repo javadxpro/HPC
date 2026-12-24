@@ -30,6 +30,16 @@
 #    OUT of acceleration. On a modern ROM it is close to a no-op, and it
 #    can break apps that deliberately render in software.
 #
+# 5. MIUI / HyperOS is a special case (found on POCO X3 Pro / MIUI 14):
+#    its SystemUI, launcher and realtime blur are tuned for the stock
+#    skiagl backend, and forcing skiavk on the Adreno 640 driver makes
+#    some surfaces fall back to GPU composition or software rendering -
+#    MORE GPU work and MORE heat, the opposite of the intent - while
+#    MIUI's own thermal stack fights the change. So on MIUI the profile
+#    hook NEVER forces Vulkan automatically (v1.12.3). An explicit
+#    user choice (`hpc.sh renderer vulkan`, or a profile that literally
+#    says GFX_RENDERER=vulkan) is still honored, with a warning.
+#
 # What this file DOES, which is real:
 #
 #   - Switches HWUI to the Vulkan backend (skiavk) where the driver
@@ -255,7 +265,10 @@ gfx_enable_vulkan() {
         log_info "graphics: no Vulkan driver present, keeping GLES"
         return 1
     fi
-    _gfx_set_prop debug.hwui.renderer skiavk
+    if command -v detect_miui >/dev/null 2>&1 && detect_miui; then
+        log_warn "graphics: forcing Vulkan HWUI on MIUI - can break MIUI blur/composition and add heat (Adreno 640). Explicit choice only."
+    fi
+    _gfx_set_prop debug.hwui.renderer skiavk || return 1
     log_info "graphics: HWUI backend -> Vulkan (skiavk)"
     return 0
 }
@@ -272,14 +285,50 @@ gfx_enable_gles() {
 #
 # Called by apply_profile. Honours GFX_RENDERER from the active profile:
 #   auto    - Vulkan if available, else leave alone   (recommended)
-#   vulkan  - force Vulkan if a driver exists
+#             On MIUI/HyperOS: never auto-force - restore the ROM
+#             renderer if HPC itself forced skiavk earlier, otherwise
+#             leave the current renderer untouched (see header, pt. 5)
+#   vulkan  - force Vulkan if a driver exists (explicit opt-in, also
+#             honored on MIUI, with a warning)
 #   gles    - force the GLES backend
-#   off     - do not touch the renderer at all
+#   off     - restore the ROM default renderer (undo any HPC forcing)
 #
 # NOTE: HWUI reads this property when an app process starts. Changing it
 # affects apps launched afterwards, not ones already running. This is a
 # platform behaviour, not a bug in the module - which is exactly why we
 # report it rather than pretending the change is instant.
+
+# Did HPC itself set debug.hwui.renderer at least once? (a backup
+# entry exists). Used to tell "HPC forced skiavk" apart from "the
+# user / ROM chose skiavk" - only the former is ours to undo.
+_gfx_hpc_forced() {
+    [ -f "$HPC_GFX_BACKUP" ] || return 1
+    awk -F '\t' '$1=="debug.hwui.renderer"{f=1; exit} END{exit !f}' \
+        "$HPC_GFX_BACKUP" 2>/dev/null
+}
+
+# gfx_restore_renderer - put debug.hwui.renderer back to whatever the
+# device had before HPC first touched it; if HPC never recorded an
+# original (or it was empty), delete the property so the ROM default
+# applies. Used by gfx_set_renderer default AND by profiles with
+# GFX_RENDERER=off - pre-v1.12.3 "off" meant "do nothing", which left
+# a previously forced skiavk in place when switching profiles.
+gfx_restore_renderer() {
+    _dr_orig=""
+    if [ -f "$HPC_GFX_BACKUP" ]; then
+        _dr_orig=$(awk -F '\t' '$1=="debug.hwui.renderer"{print $2; exit}' \
+                     "$HPC_GFX_BACKUP" 2>/dev/null)
+    fi
+    if [ -n "$_dr_orig" ]; then
+        _gfx_set_prop debug.hwui.renderer "$_dr_orig" || return 1
+        log_info "graphics: HWUI backend restored to $_dr_orig"
+    else
+        command -v resetprop >/dev/null 2>&1 || return 1
+        resetprop --delete debug.hwui.renderer 2>/dev/null
+        log_info "graphics: HWUI renderer property deleted (ROM default)"
+    fi
+    return 0
+}
 
 # gfx_set_renderer MODE - manual renderer switch (WebUI / CLI).
 #   vulkan  - force the Vulkan backend (needs a Vulkan driver)
@@ -305,19 +354,7 @@ gfx_set_renderer() {
             log_info "graphics: HWUI backend -> legacy OpenGL"
             ;;
         default)
-            _dr_orig=""
-            if [ -f "$HPC_GFX_BACKUP" ]; then
-                _dr_orig=$(awk -F '\t' '$1=="debug.hwui.renderer"{print $2; exit}' \
-                             "$HPC_GFX_BACKUP" 2>/dev/null)
-            fi
-            if [ -n "$_dr_orig" ]; then
-                _gfx_set_prop debug.hwui.renderer "$_dr_orig"
-                log_info "graphics: HWUI backend restored to $_dr_orig"
-            else
-                command -v resetprop >/dev/null 2>&1 || return 1
-                resetprop --delete debug.hwui.renderer 2>/dev/null
-                log_info "graphics: HWUI renderer property deleted (ROM default)"
-            fi
+            gfx_restore_renderer
             ;;
         *)
             log_warn "unknown renderer mode: $1"
@@ -340,8 +377,10 @@ gfx_renderer_json() {
     gfx_vulkan_available 2>/dev/null && _rj_vk=1
     _rj_vi="null"
     [ "$_rj_vk" = "1" ] && _rj_vi=$(_gfx_jstr "$(gfx_vulkan_version 2>/dev/null)")
-    printf '{"ok":1,"current":%s,"vulkan_available":%s,"vulkan_info":%s,"modes":["vulkan","gles","legacy","default"]}' \
-        "$(_gfx_jstr "$_rj_cur")" "$_rj_vk" "$_rj_vi"
+    _rj_miui=0
+    if command -v detect_miui >/dev/null 2>&1 && detect_miui; then _rj_miui=1; fi
+    printf '{"ok":1,"current":%s,"vulkan_available":%s,"vulkan_info":%s,"miui":%s,"modes":["vulkan","gles","legacy","default"]}' \
+        "$(_gfx_jstr "$_rj_cur")" "$_rj_vk" "$_rj_vi" "$_rj_miui"
 }
 
 apply_graphics() {
@@ -349,7 +388,7 @@ apply_graphics() {
 
     case "$_gm" in
         off|"")
-            return 0
+            gfx_restore_renderer
             ;;
         vulkan)
             gfx_enable_vulkan
@@ -358,11 +397,28 @@ apply_graphics() {
             gfx_enable_gles
             ;;
         auto)
-            # Only switch if we are not already on Vulkan.
-            case "$(gfx_current_renderer)" in
-                *vk*) log_debug "graphics: already on Vulkan" ;;
-                *)    gfx_enable_vulkan ;;
-            esac
+            if command -v detect_miui >/dev/null 2>&1 && detect_miui; then
+                # MIUI: never auto-force Vulkan (header pt. 5). Undo
+                # our own earlier forcing if present; a renderer the
+                # user/ROM chose is not ours to touch.
+                case "$(gfx_current_renderer)" in
+                    *vk*)
+                        if _gfx_hpc_forced; then
+                            log_info "graphics: MIUI detected - restoring ROM renderer instead of auto-Vulkan"
+                            gfx_restore_renderer
+                        else
+                            log_debug "graphics: MIUI detected - leaving Vulkan (not HPC-set) alone"
+                        fi
+                        ;;
+                    *) log_debug "graphics: MIUI detected - auto leaves ROM renderer alone" ;;
+                esac
+            else
+                # Only switch if we are not already on Vulkan.
+                case "$(gfx_current_renderer)" in
+                    *vk*) log_debug "graphics: already on Vulkan" ;;
+                    *)    gfx_enable_vulkan ;;
+                esac
+            fi
             ;;
         *)
             log_warn "unknown GFX_RENDERER: $_gm"
@@ -386,6 +442,11 @@ apply_graphics() {
 
 gfx_report() {
     printf '  Renderer     : %s\n' "$(gfx_current_renderer)"
+
+    if command -v detect_miui >/dev/null 2>&1 && detect_miui; then
+        printf '  ROM          : MIUI %s (auto-Vulkan disabled)\n' \
+            "$(detect_miui_version 2>/dev/null)"
+    fi
 
     if gfx_vulkan_available; then
         _vinfo=$(gfx_vulkan_version 2>/dev/null)

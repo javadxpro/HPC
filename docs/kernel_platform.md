@@ -43,7 +43,7 @@ and what is not yet implemented.
 | `scripts/km_advise.sh` | Local rule engine (the "assistant"). Facts always carry a source; findings are labelled `observed` vs `inferred`; every suggestion carries a `valid` flag computed against the discovered kernel lists. The optional remote AI backend is **off by default** and only activates with an explicit `HPC_AI_ENDPOINT`; the local engine is the fallback and the default. |
 | `scripts/km_profiles.sh` | Profile CRUD: list (with per-device compatibility note for the governor preference), show, compare, export, import (strict line validation: known keys, types, ranges, metachars, length), duplicate, delete (user profiles only). Import never auto-activates. |
 | `scripts/plugin_loader.sh` | Plugin system: header metadata (`name`, `version`, `min_core`, `perms`), `km_plugin_register` (control registration into the engine), per-plugin tick hooks called from the service loop, error isolation (one broken plugin never breaks the module), `PLUGIN_<name>=0` disable switch, device match via the adapter's own check. |
-| `plugins/adapter_xiaomi_vayu.sh` | Example adapter (POCO X3 Pro / SM8250): registers vendor-specific controls only when the device matches. |
+| `plugins/adapter_xiaomi_vayu.sh` | Example adapter (POCO X3 Pro / SM8150-AC, SD860): registers vendor-specific controls only when the codename matches (vayu/bhima); on stock MIUI it also registers the note that MIUI owns thermal/perf. |
 
 ## State layout (`/data/adb/hamedis/`)
 

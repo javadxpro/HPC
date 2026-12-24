@@ -5,7 +5,7 @@ Magisk module for Android.
 Auto-detects CPU/GPU/thermal/battery interfaces, never disables thermal
 protection, never pins clocks, fully reversible.
 
-- **Version:** v1.12.2 (versionCode 11202)
+- **Version:** v1.12.3 (versionCode 11203)
 - **WebUI:** `http://127.0.0.1:1111` — loopback only, started by the
   Magisk **Action** button (`action.sh`) or at boot (`WEBUI_AUTOSTART=1`)
 - **CLI:** `sh /data/adb/modules/hamedis_performance_core/hpc.sh [command]`
@@ -23,13 +23,20 @@ protection, never pins clocks, fully reversible.
 - **Graphics renderer (v1.12.0)** — switch the HWUI backend
   (Vulkan / OpenGL-Skia / legacy) from the WebUI or
   `hpc.sh renderer`, with the original value backed up and restored on
-  uninstall. Applies to apps launched after the change.
+  uninstall. Applies to apps launched after the change. On
+  MIUI/HyperOS profiles never force Vulkan automatically (v1.12.3) —
+  the ROM's blur/SystemUI stack is tuned for the stock backend, and
+  forcing `skiavk` there adds GPU-composition heat instead of saving
+  it; an explicit manual choice is still honored.
 - **Game detection** — cheap `/proc` scan (no `dumpsys`) for configured
   packages; switches to the gaming profile while the game runs and
   restores the previous profile on exit.
 - **Thermal management** — gradual step ladder (100/90/78/65%) that only
-  ever *lowers* the ceiling HPC itself set, with hysteresis to prevent
-  flapping. The kernel's thermal governor remains the authority.
+  ever *lowers* the ceilings (and, from v1.12.3, the floors/idle-timer)
+  HPC itself set, with hysteresis to prevent flapping. The kernel's
+  thermal governor remains the authority. On MIUI the ladder is capped
+  so HPC backs off before MIUI's skin-driven throttle has to slam the
+  clocks.
 - **Battery awareness** — downgrades the profile at low charge and limits
   performance when the battery itself runs hot.
 - **Kernel manager (v1.10/v1.11 platform)** — discovery-driven

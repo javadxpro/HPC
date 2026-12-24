@@ -1013,6 +1013,7 @@ async function loadRend(){
   let h=`<div class="row"><span class="k">وضعیت فعلی</span><span class="v">${d.current||'—'}</span></div>`;
   h+=`<div class="row"><span class="k">درایور Vulkan</span><span class="v">${d.vulkan_available
       ? (d.vulkan_info||'available') : 'وجود ندارد'}</span></div>`;
+  if(d.miui) h+=`<div class="row"><span class="k">رام MIUI</span><span class="v">رندرر پیش‌فرض رام نگه داشته می‌شود؛ اجبار خودکار Vulkan روی MIUI غیرفعال است (داغی و به‌هم‌ریختن بلور/ترکیب‌ها). انتخاب دستی همچنان ممکن است.</span></div>`;
   el.innerHTML=h;
 }
 async function setRend(mode){
