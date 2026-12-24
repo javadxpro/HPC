@@ -152,8 +152,8 @@ booster_speed_on() {
     [ -f "$BOOSTER_STATE" ] && return 0
 
     # 1) The profile engine takes the governor / ceilings / floors.
-    #    Battery policy may downgrade (same rule the UI profile switch uses).
-    apply_profile "$(battery_adjust_profile performance)" quiet >/dev/null 2>&1
+    #    Manual-only: applied verbatim, no battery policy override.
+    apply_profile performance quiet >/dev/null 2>&1
 
     # 2) I/O: UFS wants no software scheduler.
     km_set_io "none walt mq-deadline" >/dev/null 2>&1
@@ -179,8 +179,8 @@ booster_speed_off() {
     booster_vm_off
     booster_restore_settings
 
-    # Back to the user's baseline profile.
-    apply_profile "$(battery_adjust_profile "${MODE:-balanced}")" quiet >/dev/null 2>&1
+    # Back to the user's baseline profile (verbatim).
+    apply_profile "${MODE:-balanced}" quiet >/dev/null 2>&1
     log_info "booster: speed mode OFF"
     return 0
 }

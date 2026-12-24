@@ -21,14 +21,6 @@ rm -f "$HPC_DATA/state/unsupported.seen" 2>/dev/null
 # make the service think a game is running.
 rm -f "$HPC_DATA/state/game_pid" 2>/dev/null
 
-# Thermal state is a live measurement, not a setting. Carrying it across
-# a reboot means the device starts throttled at whatever step it reached
-# during the previous session - so a phone that shut down hot comes back
-# up limited, and needs several poll cycles to climb out of it even
-# though it is now cold.
-rm -f "$HPC_DATA/state/thermal_step" \
-      "$HPC_DATA/state/thermal_state" 2>/dev/null
-
 # Record boot for the log, without loading the whole framework.
 {
     printf '%s [INFO ] ---- boot: post-fs-data ----\n' \

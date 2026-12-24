@@ -213,6 +213,16 @@ detect_cpu_thermal_zone() {
     return 1
 }
 
+# Representative SoC temperature in whole degrees C (read-only).
+# Moved here from the deleted thermal_manager (v1.12.4, manual-only):
+# status/monitor reporting still needs a plain sensor read.
+thermal_read() {
+    _tz="${THERMAL_ZONE:-}"
+    [ -n "$_tz" ] || _tz=$(detect_cpu_thermal_zone 2>/dev/null)
+    [ -n "$_tz" ] || return 1
+    read_temp_c "$_tz"
+}
+
 # Milli-degrees -> degrees. Handles both scales defensively.
 read_temp_c() {
     _z="$1"

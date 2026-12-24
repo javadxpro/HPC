@@ -1,36 +1,28 @@
 #!/bin/sh
-# MIUI / POCO X3 Pro (vayu) regression tests (v1.12.3)
+# MIUI / POCO X3 Pro (vayu) + manual-only regression tests
 #
-# Reported on a real device: POCO X3 Pro on MIUI 14 - the graphics
-# profiles made MIUI's own management fight HPC and the phone ran hot.
-# Root causes pinned down here:
-#   1. GFX_RENDERER=auto forced skiavk (Vulkan HWUI) on EVERY profile,
-#      including battery_saver, on a ROM (MIUI) whose SystemUI/blur
-#      stack is tuned for skiagl and whose Adreno 640 skiavk path can
-#      fall back to GPU composition.
-#   2. The thermal ladder only lowered frequency CEILINGS. A gaming
-#      profile's CPU/GPU floor stayed pinned at CRITICAL, so the GPU
-#      could never power-gate and MIUI's skin-driven throttle fought
-#      HPC's floor writes.
-#   3. Gaming thresholds (68/76/82C junction) sat far above where
-#      MIUI starts throttling on skin temperature.
-#   4. The vayu adapter claimed SD865/Adreno 650 (that is Poco F3
-#      silicon) and missed the bhima codename (India X3 Pro).
+# v1.12.3 reported on a real device: POCO X3 Pro on MIUI 14 - the
+# graphics profiles made MIUI's own management fight HPC and the
+# phone ran hot, because GFX_RENDERER=auto forced Vulkan HWUI
+# (skiavk) from EVERY profile. That part is pinned down below.
+#
+# v1.12.4 goes further (per maintainer decision): ALL automation is
+# deleted from the module - no service loop, no auto game/battery/
+# thermal switching, no WebUI autostart - and a passive «هیچ»
+# (none) profile restores OS control. The old thermal-ladder tests
+# are replaced by passive-profile and deletion checks.
 . "$(dirname "$0")/lib.sh"
 
 source_hpc
 fake_tree
 point_at_fake
 
-# profile_manager / graphics_manager / thermal_manager are not part of
-# source_hpc; load the real ones (same pattern as test_api.sh). Order:
-# profile_manager before thermal_manager (snap_to_available).
+# profile_manager / graphics_manager are not part of source_hpc;
+# load the real ones (same pattern as test_api.sh).
 # shellcheck source=/dev/null
 . "$MOD/scripts/profile_manager.sh"
 # shellcheck source=/dev/null
 . "$MOD/scripts/graphics_manager.sh"
-# shellcheck source=/dev/null
-. "$MOD/scripts/thermal_manager.sh"
 
 rm -f "$T/props.txt"
 
@@ -102,48 +94,41 @@ clear_miui
 check "renderer json miui=0" \
     "$(printf '%s' "$(gfx_renderer_json)" | grep -q '"miui":0' && echo 0 || echo 1)"
 
-echo "== thermal thresholds: MIUI caps the gaming ladder =="
-TEMP_WARM=68; TEMP_HOT=76; TEMP_CRITICAL=82; THERMAL_HYST=4
-rm -f "$HPC_THERMAL_STATE"
-check_eq "non-MIUI 62C NORMAL" "NORMAL" "$(thermal_classify 62)"
-set_miui
-check_eq "MIUI 62C WARM (cap 58)" "WARM" "$(thermal_classify 62)"
-check_eq "MIUI 66C HOT (cap 64)" "HOT" "$(thermal_classify 66)"
-check_eq "MIUI 71C CRITICAL (cap 70)" "CRITICAL" "$(thermal_classify 71)"
-HPC_MIUI_THERMAL_CAP=0
-check_eq "MIUI cap opt-out restores profile ladder" "NORMAL" "$(thermal_classify 62)"
-HPC_MIUI_THERMAL_CAP=1
-clear_miui
-# balanced-scale thresholds are untouched by the caps on either ROM
-TEMP_WARM=46; TEMP_HOT=53; TEMP_CRITICAL=60
-set_miui
-check_eq "MIUI balanced 55C HOT (uncapped ladder)" "HOT" "$(thermal_classify 55)"
-clear_miui
+echo "== passive «هیچ» (none) profile restores OS control =="
+cp "$MOD/config/profiles/balanced.conf" "$MOD/config/profiles/none.conf" "$T/mod/config/profiles/" 2>/dev/null
+# apply_sched writes hardcoded /proc/sys/kernel paths - stub it here
+# (the fake tree has no sched nodes; other appliers use fake paths)
+apply_sched() { return 0; }
+safe_write "$T/sys/cpu/cpufreq/pol0/scaling_governor" powersave >/dev/null 2>&1
+safe_write "$T/sys/cpu/cpufreq/pol1/scaling_min_freq" 1189560 >/dev/null 2>&1
+safe_write "$T/sys/kgsl/kgsl-3d0/devfreq/governor" performance >/dev/null 2>&1
+gfx_reset
+resetprop debug.hwui.renderer skiavk
+printf 'debug.hwui.renderer\t%s\n' "" >"$HPC_GFX_BACKUP"
+check "setup: governor was changed by HPC" "$( [ "$(read_node "$T/sys/cpu/cpufreq/pol0/scaling_governor")" = "powersave" ] && echo 0 || echo 1)"
+apply_profile none >/dev/null 2>&1
+check "none restores cpu governor" "$( [ "$(read_node "$T/sys/cpu/cpufreq/pol0/scaling_governor")" = "schedutil" ] && echo 0 || echo 1)"
+check "none restores cpu floor" "$( [ "$(read_node "$T/sys/cpu/cpufreq/pol1/scaling_min_freq")" = "300000" ] && echo 0 || echo 1)"
+check "none restores gpu governor" "$( [ "$(read_node "$T/sys/kgsl/kgsl-3d0/devfreq/governor")" = "msm-adreno-tz" ] && echo 0 || echo 1)"
+check "none removes HPC renderer prop" "$(grep -q 'skiavk' "$T/props.txt" 2>/dev/null && echo 1 || echo 0)"
+check "current profile is none" "$( [ "$(current_profile)" = "none" ] && echo 0 || echo 1)"
+check "passive flag set" "$( [ "${HPC_PROFILE_PASSIVE:-0}" = "1" ] && echo 0 || echo 1)"
+check "profile_is_passive true" "$(profile_is_passive && echo 0 || echo 1)"
+apply_profile balanced >/dev/null 2>&1
+check "passive flag reset by next profile" "$( [ "${HPC_PROFILE_PASSIVE:-0}" = "0" ] && echo 0 || echo 1)"
+check "balanced applies after none" "$( [ "$(current_profile)" = "balanced" ] && echo 0 || echo 1)"
+check_eq "thermal_read still reports fake zone" "45" "$(thermal_read 2>/dev/null)"
 
-echo "== thermal steps lower FLOORS, not only ceilings =="
-# fake frequency lists containing the exact targets the math produces:
-# pol0 span 1504800*35% -> 826680 ; pol1 span 2541600*35% -> 1189560
-printf '300000 826680 1804800\n'  >"$T/sys/cpu/cpufreq/pol0/scaling_available_frequencies"
-printf '300000 1189560 2841600\n' >"$T/sys/cpu/cpufreq/pol1/scaling_available_frequencies"
-printf '300000 390000 480000 750000\n' >"$T/sys/kgsl/kgsl-3d0/devfreq/available_frequencies"
-CPU_MIN_PERCENT=35; GPU_MIN_PERCENT=40; CPU_MAX_PERCENT=100; GPU_IDLE_TIMER=200
-# simulate the raised floors an applied gaming profile leaves behind
-printf '826680\n'  >"$T/sys/cpu/cpufreq/pol0/scaling_min_freq"
-printf '1189560\n' >"$T/sys/cpu/cpufreq/pol1/scaling_min_freq"
-printf '480000\n'  >"$T/sys/kgsl/kgsl-3d0/devfreq/min_freq"
-printf '200\n'     >"$T/sys/kgsl/kgsl-3d0/idle_timer"
-thermal_apply_step 1 >/dev/null 2>&1
-check_eq "step1 cpu floor pol0 -> hwmin" "300000" "$(read_node "$T/sys/cpu/cpufreq/pol0/scaling_min_freq")"
-check_eq "step1 cpu floor pol1 -> hwmin" "300000" "$(read_node "$T/sys/cpu/cpufreq/pol1/scaling_min_freq")"
-check_eq "step1 gpu floor halved (20%)" "390000" "$(read_node "$T/sys/kgsl/kgsl-3d0/devfreq/min_freq")"
-check_eq "step1 gpu idle_timer capped 80" "80" "$(read_node "$T/sys/kgsl/kgsl-3d0/idle_timer")"
-thermal_apply_step 2 >/dev/null 2>&1
-check_eq "step2 gpu floor -> hwmin" "300000" "$(read_node "$T/sys/kgsl/kgsl-3d0/devfreq/min_freq")"
-thermal_apply_step 0 >/dev/null 2>&1
-check_eq "step0 cpu floor pol0 restored" "826680" "$(read_node "$T/sys/cpu/cpufreq/pol0/scaling_min_freq")"
-check_eq "step0 cpu floor pol1 restored" "1189560" "$(read_node "$T/sys/cpu/cpufreq/pol1/scaling_min_freq")"
-check_eq "step0 gpu floor restored" "480000" "$(read_node "$T/sys/kgsl/kgsl-3d0/devfreq/min_freq")"
-check_eq "step0 gpu idle_timer restored" "200" "$(read_node "$T/sys/kgsl/kgsl-3d0/idle_timer")"
+echo "== manual-only: automatic behaviours deleted =="
+check "thermal_manager deleted" "$( [ ! -f "$MOD/scripts/thermal_manager.sh" ] && echo 0 || echo 1)"
+check "battery_manager deleted" "$( [ ! -f "$MOD/scripts/battery_manager.sh" ] && echo 0 || echo 1)"
+check "service has no loop" "$(grep -q 'while true' "$MOD/service.sh" && echo 1 || echo 0)"
+check "service has no ticks/autostart/battery-adjust" "$(grep -qE 'game_tick|thermal_tick|battery_adjust|WEBUI_AUTOSTART|km_event_tick|hpc_tick_plugins' "$MOD/service.sh" && echo 1 || echo 0)"
+check "no battery_adjust_profile in production code" "$(grep -rq 'battery_adjust_profile' "$MOD/scripts" "$MOD/hpc.sh" "$MOD/service.sh" "$MOD/webroot/cgi-bin/api.sh" && echo 1 || echo 0)"
+check "battery_adjust function absent" "$(command -v battery_adjust_profile >/dev/null 2>&1 && echo 1 || echo 0)"
+check "km_event_tick function absent" "$(command -v km_event_tick >/dev/null 2>&1 && echo 1 || echo 0)"
+check "game_tick function absent from game_detector" "$(grep -q '^game_tick()' "$MOD/scripts/game_detector.sh" && echo 1 || echo 0)"
+check "no AUTO_GAME_MODE/WEBUI_AUTOSTART in shipped config" "$(grep -qE 'AUTO_GAME_MODE|WEBUI_AUTOSTART|SERVICE_ENABLED|THERMAL_PROTECTION|BATTERY_AWARE' "$MOD/config/config.conf" && echo 1 || echo 0)"
 
 echo "== shipped profiles: battery profiles ship GFX_RENDERER=off =="
 check "battery_saver GFX_RENDERER=off" \
@@ -154,6 +139,12 @@ check "balanced GFX_RENDERER=auto" \
     "$(grep -q '^GFX_RENDERER=auto' "$MOD/config/profiles/balanced.conf" && echo 0 || echo 1)"
 check "overclock GFX_RENDERER=vulkan" \
     "$(grep -q '^GFX_RENDERER=vulkan' "$MOD/config/profiles/overclock.conf" && echo 0 || echo 1)"
+check "none ships HPC_PROFILE_PASSIVE=1" \
+    "$(grep -q '^HPC_PROFILE_PASSIVE=1' "$MOD/config/profiles/none.conf" && echo 0 || echo 1)"
+check "none profile name is هیچ" \
+    "$(grep -q '^PROFILE_NAME="هیچ"$' "$MOD/config/profiles/none.conf" && echo 0 || echo 1)"
+check "none GFX_RENDERER=off" \
+    "$(grep -q '^GFX_RENDERER=off' "$MOD/config/profiles/none.conf" && echo 0 || echo 1)"
 
 echo "== seeded-copy migration: pristine v1.12.2 battery_saver refreshed =="
 # shellcheck source=/dev/null

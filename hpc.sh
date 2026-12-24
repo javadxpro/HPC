@@ -13,6 +13,7 @@
 #   balanced      switch to BALANCED profile
 #   battery_saver switch to BATTERY SAVER profile
 #   longevity     switch to LONGEVITY profile (damaged/degrading hardware)
+#   none          switch to «هیچ»: HPC does nothing, OS decides everything
 #   renderer      show graphics renderer; renderer vulkan|gles|legacy|default
 #   kernel        show kernel tunables and battery health
 #   webui         start the web interface on port 1111
@@ -98,12 +99,12 @@ _pretty_game() {
 
 _switch() {
     _target="$1"
-    _eff=$(battery_adjust_profile "$_target")
-    apply_profile "$_eff"
-    # Persist as the new baseline so it survives the next service tick.
+    # Manual-only (v1.12.4): the requested profile is applied verbatim.
+    # No battery policy, no background service to bounce it back.
+    apply_profile "$_target"
+    # Persist as the default profile for an explicit `reload`/`reset`.
     # Handle the key per-line: if MODE= is missing from the config, the
-    # sed would no-op and the service's hot-reload would bounce the
-    # profile back to the built-in default on the next tick.
+    # sed would no-op and the choice would not stick in the file.
     if [ -f "$HPC_CONFIG" ]; then
         if grep -q '^MODE=' "$HPC_CONFIG" 2>/dev/null; then
             _tmp="$HPC_CONFIG.tmp.$$"
@@ -113,20 +114,16 @@ _switch() {
             printf 'MODE=%s\n' "$_target" >>"$HPC_CONFIG" 2>/dev/null
         fi
     fi
-    if [ "$_eff" != "$_target" ]; then
-        printf 'Profile: %s  (battery policy adjusted from %s)\n' \
-            "$(printf '%s' "$_eff" | tr '[:lower:]' '[:upper:]')" \
-            "$(printf '%s' "$_target" | tr '[:lower:]' '[:upper:]')"
+    if [ "$_target" = "none" ]; then
+        printf 'Profile: NONE («هیچ») - HPC done, OS in charge\n'
     else
-        printf 'Profile: %s\n' "$(printf '%s' "$_eff" | tr '[:lower:]' '[:upper:]')"
+        printf 'Profile: %s\n' "$(printf '%s' "$_target" | tr '[:lower:]' '[:upper:]')"
     fi
 }
 
 _status() {
     _prof=$(current_profile | tr '[:lower:]' '[:upper:]')
     _temp=$(thermal_read 2>/dev/null)
-    _tstate=$(thermal_get_state)
-    _tstep=$(thermal_get_step)
     _cap=$(battery_capacity 2>/dev/null)
     _btemp=$(battery_temp_c 2>/dev/null)
     _chg="no"; battery_charging 2>/dev/null && _chg="yes"
@@ -143,9 +140,6 @@ _status() {
     else
         printf '  CPU Temp     : unavailable\n'
     fi
-    printf '  Thermal State: %s' "$_tstate"
-    [ "$_tstep" != "0" ] && printf ' (step %s/3)' "$_tstep"
-    printf '\n'
     printf '  Battery      : %s%%  %s°C  charging=%s\n' \
         "${_cap:-?}" "${_btemp:-?}" "$_chg"
     printf '  RAM          : %s\n' "${_ram:-unknown}"
@@ -177,7 +171,7 @@ case "$CMD" in
         _status
         ;;
 
-    overclock|gaming120|gaming90|performance|balanced|battery_saver|longevity)
+    overclock|gaming120|gaming90|performance|balanced|battery_saver|longevity|none)
         _switch "$CMD"
         ;;
 
@@ -188,7 +182,7 @@ case "$CMD" in
             printf 'Gaming profile active for: %s\n' "$(_pretty_game)"
         else
             # No game running: apply the gaming profile anyway, as asked.
-            apply_profile "$(battery_adjust_profile "${GAME_PROFILE:-performance}")"
+            apply_profile "${GAME_PROFILE:-performance}"
             printf 'No game detected. Gaming profile applied manually.\n'
         fi
         ;;
@@ -199,7 +193,7 @@ case "$CMD" in
             printf 'Gaming profile cleared. Restored: %s\n' \
                 "$(current_profile | tr '[:lower:]' '[:upper:]')"
         else
-            apply_profile "$(battery_adjust_profile "$MODE")"
+            apply_profile "$MODE"
             printf 'No game session. Baseline applied: %s\n' \
                 "$(current_profile | tr '[:lower:]' '[:upper:]')"
         fi
@@ -209,7 +203,7 @@ case "$CMD" in
         hpc_load_config
         run_detection
         load_capabilities
-        apply_profile "$(battery_adjust_profile "$MODE")"
+        apply_profile "$MODE"
         printf 'Config reloaded. Profile: %s\n' \
             "$(current_profile | tr '[:lower:]' '[:upper:]')"
         ;;
@@ -219,12 +213,11 @@ case "$CMD" in
         restore_all
         command -v gfx_restore_props >/dev/null 2>&1 && gfx_restore_props
         rm -f "$HPC_STATE/game_pid" "$HPC_STATE/game_pkg" \
-              "$HPC_STATE/pre_game_profile" "$HPC_STATE/thermal_step" \
-              "$HPC_STATE/thermal_state" 2>/dev/null
+              "$HPC_STATE/pre_game_profile" 2>/dev/null
         : >"$HPC_BACKUP" 2>/dev/null
         run_detection
         load_capabilities
-        apply_profile "$(battery_adjust_profile "$MODE")"
+        apply_profile "$MODE"
         printf 'Reset complete. Profile: %s\n' \
             "$(current_profile | tr '[:lower:]' '[:upper:]')"
         ;;
@@ -607,7 +600,7 @@ case "$CMD" in
 
     *)
         printf 'Unknown command: %s\n' "$CMD"
-        printf "Try: status | overclock | balanced | performance | gaming90 | gaming120 | battery_saver | longevity | kernel | webui | game | stop-game | monitor | report | sessions | save | compare | stopmon | reload | reset | log | caps | config | config-fix | magisk | renderer | km doctor\n"
+        printf "Try: status | overclock | balanced | performance | gaming90 | gaming120 | battery_saver | longevity | none | kernel | webui | game | stop-game | monitor | report | sessions | save | compare | stopmon | reload | reset | log | caps | config | config-fix | magisk | renderer | km doctor\n"
         exit 1
         ;;
 esac

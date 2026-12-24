@@ -39,10 +39,11 @@ check_eq "plugin value written" "7" "$(read_node "$HPC_STATE/fake_ctrl")"
 check "plugin write in change log" \
     "$(grep -q 'plugin.test_thing' "$KM_CHANGE_LOG" && echo 0 || echo 1)"
 
-echo "== plugin: tick hook =="
-hpc_tick_plugins
-hpc_tick_plugins
-check_eq "tick hook ran" "2" "$(wc -l <"$HPC_STATE/plugin_tick" 2>/dev/null | tr -d ' ')"
+echo "== plugin: no automatic tick hook (manual-only) =="
+# v1.12.4: the service-loop plugin tick was deleted with all other
+# automation. Plugins load and register controls on explicit actions
+# only; nothing invokes plugin code on a timer.
+check "tick hook removed" "$(command -v hpc_tick_plugins >/dev/null 2>&1 && echo 1 || echo 0)"
 
 echo "== plugin: disabled by config =="
 rm -f "$HPC_STATE/plugins_active" "$HPC_STATE/plugin_tick"

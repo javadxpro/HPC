@@ -104,8 +104,10 @@ _mon_cpu_max_mhz() {
 
 monitor_sample() {
     _s_t=$(thermal_read 2>/dev/null)
-    _s_state=$(thermal_get_state 2>/dev/null)
-    _s_step=$(thermal_get_step 2>/dev/null)
+    # CSV columns 3-4 were HPC thermal state/step (deleted in
+    # v1.12.4 manual-only: HPC never throttles automatically any
+    # more). The columns stay - empty / 0 - so session files recorded
+    # by older versions keep parsing with the same field positions.
     _s_cmax=$(_mon_cpu_max_mhz)
     _s_ccur=$(_mon_cpu_cur_mhz)
     _s_gb=$(gfx_gpu_busy 2>/dev/null)
@@ -117,7 +119,7 @@ monitor_sample() {
 
     printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
         "$(date '+%H:%M:%S' 2>/dev/null)" \
-        "${_s_t:-}" "${_s_state:-}" "${_s_step:-0}" \
+        "${_s_t:-}" "" "0" \
         "${_s_cmax:-}" "${_s_ccur:-}" \
         "${_s_gb:-}" "${_s_gc:-}" \
         "${_s_bat:-}" "${_s_bt:-}" \
@@ -273,17 +275,10 @@ monitor_report() {
             printf "  SoC temp     : not readable\n"
         }
 
-        printf "  Thermal      : "
-        n = 0
-        for (s in state) {
-            if (n++) printf ", "
-            printf "%s %d%%", s, (state[s] * 100 / total)
-        }
-        printf "\n"
-        printf "  Worst step   : %d/3", maxstep
-        if (maxstep == 0) printf "   (HPC never throttled)"
-        printf "\n"
-        printf "  State changes: %d\n", transitions
+        # (v1.12.4: no HPC thermal states/steps any more - manual-only.
+        # Legacy CSV columns are still parsed above for old sessions,
+        # but there is no HPC throttling left to report.)
+        printf "  HPC throttle : never (manual-only: OS/kernel decides)\n"
         printf "\n"
 
         if (fn > 0 && fmin <= fmax) {
@@ -310,18 +305,11 @@ monitor_report() {
         # --- interpretation -------------------------------------------
         printf "  VERDICT\n"
         printf "  -------\n"
-        if (maxstep == 0) {
-            printf "  HPC never reduced performance. Thermal headroom to spare.\n"
-            if (tn > 0 && tmax < 60)
-                printf "  Peak %d°C is low - you could raise CPU_MIN_PERCENT for\n  even steadier frame pacing.\n", tmax
-        } else if (maxstep == 1) {
-            printf "  Light throttling only (step 1). This is healthy behaviour.\n"
-        } else if (maxstep >= 2) {
-            printf "  Throttled to step %d. If the phone did NOT feel hot,\n", maxstep
-            printf "  raise TEMP_WARM/TEMP_HOT in the active profile.\n"
-        }
-        if (transitions > 8)
-            printf "  %d state changes - thresholds may be too close together.\n", transitions
+        printf "  HPC never reduced performance (manual-only build).\n"
+        if (tn > 0 && tmax < 60)
+            printf "  Peak %d°C is low - you could raise CPU_MIN_PERCENT for\n  even steadier frame pacing.\n", tmax
+        else if (tn > 0 && tmax >= 75)
+            printf "  Peak %d°C is high - that is the kernel/OS thermal\n  management working, not HPC. Consider a cooler profile\n  (balanced / battery_saver) for long sessions.\n", tmax
         if (gn > 0 && gsum/gn < 40)
             printf "  GPU avg %d%% - you are CPU-bound, not GPU-bound.\n", gsum/gn
         if (gn > 0 && gsum/gn > 85)
@@ -401,8 +389,6 @@ monitor_compare() {
         printf "  %-16s %11d °C %11d °C\n", "temp peak", S[1,"tmax"], S[2,"tmax"]
         printf "  %-16s %10.0f MHz %10.0f MHz\n", "ceiling avg", S[1,"favg"], S[2,"favg"]
         printf "  %-16s %13.0f%% %13.0f%%\n", "ceiling spread", S[1,"fspread"], S[2,"fspread"]
-        printf "  %-16s %12d/3 %12d/3\n", "worst throttle", S[1,"step"], S[2,"step"]
-        printf "  %-16s %14d %14d\n", "state changes", S[1,"trans"], S[2,"trans"]
         printf "  %-16s %13.0f%% %13.0f%%\n", "gpu avg", S[1,"gavg"], S[2,"gavg"]
         printf "  %-16s %13d%% %13d%%\n", "battery used", S[1,"batt"], S[2,"batt"]
         printf "\n  VERDICT\n  -------\n"
@@ -414,13 +400,6 @@ monitor_compare() {
             printf "  %s held a steadier clock (%.0f%% vs %.0f%% spread).\n", NB, S[2,"fspread"], S[1,"fspread"]
         else
             printf "  Both held a similarly steady clock.\n"
-
-        if (S[1,"step"] != S[2,"step"]) {
-            if (S[1,"step"] < S[2,"step"])
-                printf "  %s throttled less (step %d vs %d).\n", NA, S[1,"step"], S[2,"step"]
-            else
-                printf "  %s throttled less (step %d vs %d).\n", NB, S[2,"step"], S[1,"step"]
-        }
 
         d = S[1,"tmax"] - S[2,"tmax"]
         if (d >= 4)      printf "  %s ran %d°C cooler at peak.\n", NB, d

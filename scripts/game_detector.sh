@@ -1,14 +1,16 @@
 #!/system/bin/sh
 # Hamedis Performance Core (HPC) - game detection
 #
-# COST CONTROL: `dumpsys` is expensive (tens of ms, allocates, wakes
-# system_server). We avoid it entirely in the steady state.
+# MANUAL-ONLY since v1.12.4: nothing here runs on a timer and no
+# game is ever detected automatically. The scan below runs only when
+# the user explicitly runs `hpc.sh game`. (The old AUTO_GAME_MODE
+# background watcher and its tick loop were deleted.)
 #
-# Primary mechanism: scan /proc for a matching cmdline. This is a pure
-# VFS read of a few hundred small files, costs ~5-15 ms, and needs no
-# IPC. We only do it once per POLL_INTERVAL (30-60 s), and once a game
-# IS found we switch to checking that single PID's /proc entry, which
-# is a single stat() - effectively free.
+# COST CONTROL still applies to that manual scan: `dumpsys` is
+# expensive (tens of ms, allocates, wakes system_server), so we scan
+# /proc cmdlines directly - a pure VFS read of a few hundred small
+# files, ~5-15 ms, no IPC. Liveness of a tracked session is a single
+# stat() on one /proc entry.
 # shellcheck disable=SC3043
 
 HPC_DATA="${HPC_DATA:-/data/adb/hamedis}"
@@ -86,7 +88,7 @@ game_scan() {
     return 1
 }
 
-# Called when a game starts.
+# Begin a manual game session (explicit `hpc.sh game` only).
 game_enter() {
     _ge_pid="$1"
     _ge_pkg="$2"
@@ -98,17 +100,11 @@ game_enter() {
     printf '%s' "$_ge_pid" >"$HPC_GAME_PID" 2>/dev/null
     printf '%s' "$_ge_pkg" >"$HPC_GAME_PKG" 2>/dev/null
 
+    # Manual-only (v1.12.4): the gaming profile is applied verbatim.
+    # No battery policy softens or vetoes an explicit user request.
     _ge_target="${GAME_PROFILE:-performance}"
 
-    # Battery policy can veto or soften the gaming profile.
-    if ! battery_allows_gaming; then
-        log_info "game $_ge_pkg: battery too low for $_ge_target, using balanced"
-        _ge_target="balanced"
-    else
-        _ge_target=$(battery_adjust_profile "$_ge_target")
-    fi
-
-    log_info "game detected: $_ge_pkg (pid $_ge_pid) -> profile $_ge_target"
+    log_info "game session started (manual): $_ge_pkg (pid $_ge_pid) -> profile $_ge_target"
     apply_profile "$_ge_target" quiet
 
     # Give the game's own processes a scheduling advantage where the ROM
@@ -150,50 +146,6 @@ game_exit() {
     log_info "game ended: ${_gx_pkg:-unknown} -> restoring profile $_gx_prev"
     apply_profile "$_gx_prev" quiet
     rm -f "$HPC_PRE_GAME" 2>/dev/null
-    return 0
-}
-
-# One tick of game detection. Cheap in both branches.
-game_tick() {
-    [ "${AUTO_GAME_MODE:-1}" = "1" ] || return 0
-
-    # Do we have a tracked game session on record?
-    if [ -f "$HPC_GAME_PID" ]; then
-        if game_still_running; then
-            # Fast path: single stat, game alive, nothing to do.
-            return 0
-        fi
-
-        # The tracked PID is gone. Before restoring, check whether the
-        # game simply respawned under a new PID (common: the game
-        # restarts its renderer, or Android restarts the activity).
-        _gt_hit=$(game_scan)
-        if [ -n "$_gt_hit" ]; then
-            _gt_pid="${_gt_hit%% *}"
-            _gt_pkg="${_gt_hit#* }"
-            if [ "$_gt_pkg" = "$(game_current_pkg)" ]; then
-                printf '%s' "$_gt_pid" >"$HPC_GAME_PID" 2>/dev/null
-                log_debug "game $_gt_pkg re-pid -> $_gt_pid"
-                game_boost_process "$_gt_pid"
-                return 0
-            fi
-            # A DIFFERENT game started: hand over without bouncing the profile.
-            game_exit
-            game_enter "$_gt_pid" "$_gt_pkg"
-            return 0
-        fi
-
-        # Genuinely gone: restore the pre-game profile.
-        game_exit
-        return 0
-    fi
-
-    # No session on record. Slow path: full /proc scan, once per interval.
-    _gt_hit=$(game_scan) || return 0
-    [ -n "$_gt_hit" ] || return 0
-    _gt_pid="${_gt_hit%% *}"
-    _gt_pkg="${_gt_hit#* }"
-    [ -n "$_gt_pid" ] && [ -n "$_gt_pkg" ] && game_enter "$_gt_pid" "$_gt_pkg"
     return 0
 }
 

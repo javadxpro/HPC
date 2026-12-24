@@ -16,8 +16,8 @@ check "list marks current" "$(printf '%s' "$l" | grep -q '"current":"balanced"' 
 check "new profiles present" "$(printf '%s' "$l" | grep -q '"name":"battery_saver"' && echo 0 || echo 1)"
 
 echo "== curated profile set (v1.12.0) =="
-# exactly the 7 shipped profiles - no more, no less
-for _cp in overclock gaming120 gaming90 performance balanced battery_saver longevity; do
+# exactly the 8 shipped profiles (7 tuning + none) - no more, no less
+for _cp in overclock gaming120 gaming90 performance balanced battery_saver longevity none; do
     check "shipped: $_cp" "$(printf '%s' "$l" | grep -q "\"name\":\"$_cp\"" && echo 0 || echo 1)"
 done
 for _cp in cool silent multitasking standby; do
@@ -52,7 +52,7 @@ check "user-modified stale copy kept" "$([ -f "$HPC_DATA/profiles/legacytest.con
 # the delete test below expects no seeded builtin copies in the user
 # dir - remove the ones this section created (keep user semantics clean)
 rm -f "$HPC_DATA/profiles/legacytest.conf"
-for _cp in overclock gaming120 gaming90 performance balanced battery_saver longevity; do
+for _cp in overclock gaming120 gaming90 performance balanced battery_saver longevity none; do
     rm -f "$HPC_DATA/profiles/$_cp.conf"
 done
 rm -f "$HPC_STATE/profiles_seed.txt"
@@ -71,7 +71,7 @@ PROFILE_DESC="valid test profile"
 CPU_GOVERNOR_PREF="schedutil powersave"
 CPU_MAX_PERCENT=80
 CPU_MIN_PERCENT=10
-POLL_INTERVAL=45'
+VM_SWAPPINESS=60'
 r=$(km_prof_import testprof "$GOOD")
 check_json "import json" "$r"
 check "valid import accepted" "$(printf '%s' "$r" | grep -q '"ok":1' && echo 0 || echo 1)"
@@ -86,8 +86,8 @@ check "unknown key rejected" "$(printf '%s' "$r" | grep -q 'unknown key' && echo
 r=$(km_prof_import test3 'CPU_MAX_PERCENT=150')
 check "out-of-range percent rejected" "$(printf '%s' "$r" | grep -q 'out of range' && echo 0 || echo 1)"
 r=$(km_prof_import test4 'CPU_MAX_PERCENT=50
-POLL_INTERVAL=999')
-check "out-of-range poll rejected" "$(printf '%s' "$r" | grep -q 'out of range' && echo 0 || echo 1)"
+VM_SWAPPINESS=999')
+check "out-of-range swappiness rejected" "$(printf '%s' "$r" | grep -q 'out of range' && echo 0 || echo 1)"
 r=$(km_prof_import test5 'CPU_GOVERNOR_PREF="schedutil;rm -rf /"')
 check "metachar governor rejected" "$(printf '%s' "$r" | grep -qE 'prohibited characters|governor preference malformed' && echo 0 || echo 1)"
 r=$(km_prof_import test6 'CPU_MAX_PERCENT=$(reboot)')
@@ -119,7 +119,7 @@ check "export has content" "$(printf '%s' "$e" | grep -q 'CPU_GOVERNOR_PREF' && 
 echo "== v1.11 -> v1.12 migration (pre-manifest seeded copies) =="
 # Simulate a v1.11.x install state: seeded copies of profiles that no
 # longer ship, and NO seed manifest (it is a v1.12+ concept). After
-# hpc_init_config the listed set must be exactly the 7 curated ones.
+# hpc_init_config the listed set must be exactly the 8 curated ones.
 rm -f "$HPC_DATA/profiles/"*.conf
 rm -rf "$HPC_STATE/retired_profiles_v11"
 rm -f "$HPC_STATE/profiles_seed.txt"
@@ -252,7 +252,7 @@ check "migration: modified old copy stashed (data kept)" "$([ -f "$HPC_STATE/ret
 check "migration: stash preserves the user edit" "$(grep -q 'SCHED_LATENCY_NS=12345' "$HPC_STATE/retired_profiles_v11/standby.conf" 2>/dev/null && echo 0 || echo 1)"
 _ml=$(km_prof_list)
 _ml_count=$(printf '%s' "$_ml" | grep -o '"name":"[a-z0-9_]*"' | sort -u | wc -l)
-check "migration: listed set is exactly the 7" "$([ "$_ml_count" -eq 7 ] && echo 0 || echo 1)"
+check "migration: listed set is exactly the 8" "$([ "$_ml_count" -eq 8 ] && echo 0 || echo 1)"
 check "migration: no retired name listed" "$(printf '%s' "$_ml" | grep -q '"name":"cool"' && echo 1 || echo 0)"
 # idempotent: a second boot is a no-op
 hpc_init_config

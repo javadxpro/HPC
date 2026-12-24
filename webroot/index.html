@@ -229,7 +229,7 @@ main{padding-bottom:calc(24px + env(safe-area-inset-bottom))}
     <h2>سیستم</h2>
     <div class="row"><span class="k">پروفایل</span><span class="v" id="vProf">—</span></div>
     <div class="row"><span class="k">بازی فعال</span><span class="v" id="vGame">—</span></div>
-    <div class="row"><span class="k">حالت حرارتی</span><span class="v" id="vTherm">—</span></div>
+    <div class="row"><span class="k">دمای SoC</span><span class="v" id="vTherm">—</span></div>
     <div class="row"><span class="k">گاورنر</span><span class="v" id="vGov">—</span></div>
     <div class="row"><span class="k">رندرر</span><span class="v" id="vRend">—</span></div>
     <div class="row"><span class="k">حافظه</span><span class="v" id="vRam">—</span></div>
@@ -278,7 +278,7 @@ main{padding-bottom:calc(24px + env(safe-area-inset-bottom))}
 PROFILE_NAME="MY PROFILE"
 CPU_MAX_PERCENT=75
 CPU_MIN_PERCENT=10
-POLL_INTERVAL=30'
+VM_SWAPPINESS=60'
         style="width:100%;box-sizing:border-box;margin-top:6px;background:#0d1119;border:1px solid #232a3a;border-radius:8px;color:#c8d2e8;font-family:monospace;font-size:11px;padding:8px"></textarea>
       <div style="margin-top:6px"><button onclick="pmImport()">وارد کردن</button></div>
     </div>
@@ -321,36 +321,12 @@ POLL_INTERVAL=30'
     </div>
   </div>
   <div class="card">
-    <h2>آستانه‌های حرارتی</h2>
-    <div class="slider">
-      <div class="top"><span>گرم (WARM)</span><b id="lWarm">—</b></div>
-      <input type="range" id="rWarm" min="35" max="85" step="1"
-             oninput="lbl('lWarm',this.value+'°C')" onchange="tune('TEMP_WARM',this.value)">
-    </div>
-    <div class="slider">
-      <div class="top"><span>داغ (HOT)</span><b id="lHot">—</b></div>
-      <input type="range" id="rHot" min="35" max="85" step="1"
-             oninput="lbl('lHot',this.value+'°C')" onchange="tune('TEMP_HOT',this.value)">
-    </div>
-    <div class="slider">
-      <div class="top"><span>بحرانی (CRITICAL)</span><b id="lCrit">—</b></div>
-      <input type="range" id="rCrit" min="35" max="85" step="1"
-             oninput="lbl('lCrit',this.value+'°C')" onchange="tune('TEMP_CRITICAL',this.value)">
-      <div class="hint">حفاظت حرارتی کرنل همیشه فعال می‌ماند و بالای این مقادیر خودش دخالت می‌کند. این‌ها فقط تعیین می‌کنند HPC چه زمانی زودتر عقب بکشد.</div>
-    </div>
-  </div>
-  <div class="card">
     <h2>پیشرفته</h2>
     <div class="slider">
       <div class="top"><span>تایمر بیکاری GPU</span><b id="lIdle">—</b></div>
       <input type="range" id="rIdle" min="30" max="250" step="10"
              oninput="lbl('lIdle',this.value+'ms')" onchange="tune('GPU_IDLE_TIMER',this.value)">
       <div class="hint">بالاتر = GPU بین فریم‌ها خاموش نمی‌شود. برای فریم‌ریت بالا مفید، مصرف بیشتر.</div>
-    </div>
-    <div class="slider">
-      <div class="top"><span>فاصلهٔ نمونه‌برداری</span><b id="lPoll">—</b></div>
-      <input type="range" id="rPoll" min="15" max="120" step="5"
-             oninput="lbl('lPoll',this.value+'s')" onchange="tune('POLL_INTERVAL',this.value)">
     </div>
     <div class="slider">
       <div class="top"><span>swappiness</span><b id="lSwap">—</b></div>
@@ -885,33 +861,32 @@ async function loadStatus(){
 
   q('#vProf').textContent=(d.profile||'—').toUpperCase();
   q('#vGame').textContent=d.game||'هیچ';
-  q('#vTherm').textContent=(d.thermal_state||'—')+(d.thermal_step>0?` (پله ${d.thermal_step}/3)`:'');
+  q('#vTherm').textContent=(d.soc_temp!=null?d.soc_temp+'°C':'—');
   q('#vGov').textContent=d.governor||'—';
   q('#vRend').textContent=d.renderer||'—';
   q('#vRam').textContent=d.ram||'—';
 }
 
 // ───────── profiles
-// The curated profile set (v1.12.0): these are the only built-in
-// profiles. User-created profiles fall back to their id.
+// The curated profile set (v1.12.0, + «هیچ» in v1.12.4): these are
+// the only built-in profiles. User-created profiles fall back to their id.
 const PROF_FA={overclock:'اورکلاک (تا ته)',gaming120:'گیمینگ ۱۲۰',
                gaming90:'گیمینگ ۹۰',performance:'عملکرد',
                balanced:'متعادل',battery_saver:'ذخیره باتری',
-               longevity:'موبایل آسیب دیده'};
+               longevity:'موبایل آسیب دیده',none:'هیچ'};
 async function loadProfiles(){
   const d=await api('profiles'); if(!d) return;
   q('#profList').innerHTML=d.list.map(p=>`
     <button class="${p.id===d.current?'on':''}" onclick="setProf('${p.id}')">
       <div><b>${PROF_FA[p.id]||p.id}</b><span>${p.desc||''}</span></div>
-      <span class="tag">${p.cpu_max}% · ${p.warm}°C</span>
+      <span class="tag">${p.id==="none"?"OS-native":p.cpu_max+"%"}</span>
     </button>`).join('');
   pmFillSelects();
 }
 async function setProf(p){
   const r=await api('setprofile','&value='+p);
   if(r&&r.ok){
-    toast(r.applied!==r.requested
-      ? `${PROF_FA[r.applied]} اعمال شد (سیاست باتری)` : `${PROF_FA[p]||p} فعال شد`,'ok');
+    toast(`${PROF_FA[p]||p} فعال شد`,'ok');
     loadProfiles(); loadStatus();
   } else toast('اعمال نشد','err');
 }
@@ -994,11 +969,7 @@ async function loadTune(){
   set('rCpuMin','lCpuMin','CPU_MIN_PERCENT','%');
   set('rGpuMax','lGpuMax','GPU_MAX_PERCENT','%');
   set('rGpuMin','lGpuMin','GPU_MIN_PERCENT','%');
-  set('rWarm','lWarm','TEMP_WARM','c');
-  set('rHot','lHot','TEMP_HOT','c');
-  set('rCrit','lCrit','TEMP_CRITICAL','c');
   set('rIdle','lIdle','GPU_IDLE_TIMER','ms');
-  set('rPoll','lPoll','POLL_INTERVAL','s');
   set('rSwap','lSwap','VM_SWAPPINESS','');
   loadRend();
 }

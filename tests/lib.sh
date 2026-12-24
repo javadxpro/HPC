@@ -200,9 +200,7 @@ point_at_fake() {
     game_is_active()      { return 1; }
     game_current_pkg()    { printf ''; }
     web_start()           { return 0; }
-    game_tick()           { return 0; }
     game_recover_stale()  { return 0; }
-    thermal_tick()        { return 0; }
 }
 
 # ---------------------------------------------------------------- source the

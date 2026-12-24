@@ -5,21 +5,24 @@ Magisk module for Android.
 Auto-detects CPU/GPU/thermal/battery interfaces, never disables thermal
 protection, never pins clocks, fully reversible.
 
-- **Version:** v1.12.3 (versionCode 11203)
+- **Version:** v1.12.4 (versionCode 11204)
 - **WebUI:** `http://127.0.0.1:1111` — loopback only, started by the
-  Magisk **Action** button (`action.sh`) or at boot (`WEBUI_AUTOSTART=1`)
+  Magisk **Action** button (`action.sh`)
 - **CLI:** `sh /data/adb/modules/hamedis_performance_core/hpc.sh [command]`
 
 ## What it does
 
-- **Profiles** — a curated set of seven (v1.12.0): `overclock`
-  (everything at the stock hardware limit), `gaming120`, `gaming90`,
-  `performance`, `balanced`, `battery_saver`, `longevity` (for damaged
-  or degrading hardware). Each is a set of percentage-based hints
-  (CPU/GPU frequency window, governor preference, scheduler latency, VM
-  tuning, thermal thresholds) translated into verified sysfs writes.
-  `overclock` never exceeds the kernel's stock frequency table and
-  thermal protection is never disabled, in any profile.
+- **Profiles** — a curated set of eight: the seven v1.12.0 profiles
+  (`overclock` at the stock hardware limit, `gaming120`, `gaming90`,
+  `performance`, `balanced`, `battery_saver`, `longevity` for damaged
+  or degrading hardware) plus **`none`** (هیچ, v1.12.4) — the do-nothing
+  profile: applying it restores every value HPC changed and writes
+  nothing, handing the device entirely back to the OS/ROM. Each active
+  profile is a set of percentage-based hints (CPU/GPU frequency window,
+  governor preference, scheduler latency, VM tuning) translated into
+  verified sysfs writes. `overclock` never exceeds the kernel's stock
+  frequency table and thermal protection is never disabled, in any
+  profile.
 - **Graphics renderer (v1.12.0)** — switch the HWUI backend
   (Vulkan / OpenGL-Skia / legacy) from the WebUI or
   `hpc.sh renderer`, with the original value backed up and restored on
@@ -28,17 +31,16 @@ protection, never pins clocks, fully reversible.
   the ROM's blur/SystemUI stack is tuned for the stock backend, and
   forcing `skiavk` there adds GPU-composition heat instead of saving
   it; an explicit manual choice is still honored.
-- **Game detection** — cheap `/proc` scan (no `dumpsys`) for configured
-  packages; switches to the gaming profile while the game runs and
-  restores the previous profile on exit.
-- **Thermal management** — gradual step ladder (100/90/78/65%) that only
-  ever *lowers* the ceilings (and, from v1.12.3, the floors/idle-timer)
-  HPC itself set, with hysteresis to prevent flapping. The kernel's
-  thermal governor remains the authority. On MIUI the ladder is capped
-  so HPC backs off before MIUI's skin-driven throttle has to slam the
-  clocks.
-- **Battery awareness** — downgrades the profile at low charge and limits
-  performance when the battery itself runs hot.
+- **Manual game switching** — `hpc.sh game` (or the WebUI) applies the
+  configured `GAME_PROFILE` explicitly and `stop-game` restores the
+  previous profile. Since v1.12.4 nothing switches automatically: no
+  background service loop, no automatic game detection, no battery- or
+  temperature-driven profile changes.
+- **Thermal & battery** — HPC only *reads* temperatures and battery
+  state for display (CLI status, monitor reports). It never throttles,
+  downgrades or switches anything by itself; the kernel thermal
+  governor, the ROM's thermal engine and Android's battery management
+  remain the sole authorities.
 - **Kernel manager (v1.10/v1.11 platform)** — discovery-driven
   capability registry (what this kernel exposes, read vs writable),
   validated typed writes with kernel-list enums and hw frequency
@@ -90,7 +92,7 @@ protection, never pins clocks, fully reversible.
 ```
 module.prop            module metadata (id, name, version)
 post-fs-data.sh        early boot: creates /data/adb/hamedis, clears stale state
-service.sh             background service: poll loop (game, thermal, charge)
+service.sh             boot: detection + capability discovery only (no loop)
 action.sh              Magisk Action button: starts the WebUI
 hpc.sh                 full CLI (status, profiles, limit, monitor, ...)
 uninstall.sh           restores every value the module changed
@@ -100,9 +102,9 @@ config/profiles/       default profiles (seeded, user-editable copies)
 plugins/               device adapters (e.g. adapter_xiaomi_vayu.sh)
 tests/                 shell test suites (fake sysfs, no root needed)
 docs/                  architecture notes (kernel_platform.md)
-scripts/               shell libraries: detection, profiles, thermal,
-                       battery, RAM, graphics, kernel, safety, monitor,
-                       game detection, logger, WebUI control
+scripts/               shell libraries: detection, profiles, RAM,
+                       graphics, kernel, safety, monitor, manual game
+                       switching, logger, WebUI control
 webroot/               WebUI: index.html (PWA), cgi-bin/api.sh (JSON API),
                        httpd.conf, service worker, icons
 ```
@@ -114,8 +116,8 @@ profiles live under `/data/adb/hamedis` (survives module updates).
 
 ```
 status             show current state (default)
-overclock|gaming120|gaming90|performance|balanced|battery_saver|longevity
-                   switch profile
+overclock|gaming120|gaming90|performance|balanced|battery_saver|longevity|none
+                   switch profile (none = hand everything back to the OS)
 renderer [mode]    show/set graphics renderer (vulkan|gles|legacy|default)
 game|stop-game     force/leave gaming profile
 kernel             kernel tunables and battery health

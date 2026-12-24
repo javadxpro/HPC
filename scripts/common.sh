@@ -45,7 +45,7 @@ hpc_init_config() {
     # $HPC_STATE/profiles_seed.txt so that on update we can remove a
     # profile that no longer ships - but ONLY if the user never touched
     # the copy (a modified copy is treated as a user profile and kept).
-    for _p in overclock gaming120 gaming90 performance balanced battery_saver longevity; do
+    for _p in overclock gaming120 gaming90 performance balanced battery_saver longevity none; do
         if [ ! -f "$HPC_DATA/profiles/$_p.conf" ] && \
            [ -f "$HPC_MODDIR/config/profiles/$_p.conf" ]; then
             cp -f "$HPC_MODDIR/config/profiles/$_p.conf" \
@@ -84,7 +84,7 @@ hpc_init_config() {
         # drop entries for profiles that no longer ship (kept ones above
         # are gone from the list; reseed of surviving ones refreshes hashes)
         _ps_new=""
-        for _p in overclock gaming120 gaming90 performance balanced battery_saver longevity; do
+        for _p in overclock gaming120 gaming90 performance balanced battery_saver longevity none; do
             _line=$(awk -F '\t' -v n="$_p" '$2==n{print;exit}' "$HPC_STATE/profiles_seed.txt" 2>/dev/null)
             [ -n "$_line" ] && _ps_new="${_ps_new}${_line}\n"
         done
@@ -158,11 +158,7 @@ hpc_migrate_config() {
     # key|default|comment
     for _entry in \
         "WEBUI_PORT|1111|Port for the web management interface (loopback only)" \
-        "WEBUI_AUTOSTART|1|1 = start the WebUI automatically at boot" \
-        "BATT_LOW|20|Below this %, PERFORMANCE downgrades to BALANCED" \
-        "BATT_CRITICAL|10|Below this %, COOL is forced" \
         "IO_SCHEDULER||Leave empty to keep the kernel default" \
-        "THERMAL_HYST|4|Degrees below a threshold before de-escalating" \
         ; do
         _k=${_entry%%|*}
         _rest=${_entry#*|}
@@ -241,27 +237,19 @@ hpc_load_config() {
         fi
     fi
     # Defaults for anything the user deleted from the file.
+    # (v1.12.4 manual-only: no AUTO_GAME_MODE / battery / thermal /
+    # poll / service keys remain - nothing runs automatically, so
+    # there is nothing left to configure a cadence for.)
     MODE="${MODE:-balanced}"
-    AUTO_GAME_MODE="${AUTO_GAME_MODE:-1}"
     GAME_PROFILE="${GAME_PROFILE:-performance}"
-    THERMAL_PROTECTION="${THERMAL_PROTECTION:-1}"
-    BATTERY_AWARE="${BATTERY_AWARE:-1}"
     LOGGING="${LOGGING:-1}"
-    POLL_INTERVAL="${POLL_INTERVAL:-45}"
-    SERVICE_ENABLED="${SERVICE_ENABLED:-1}"
-    # Clamp poll interval to something sane.
-    case "$POLL_INTERVAL" in
-        ''|*[!0-9]*) POLL_INTERVAL=45 ;;
-    esac
-    [ "$POLL_INTERVAL" -lt 15 ] && POLL_INTERVAL=15
-    [ "$POLL_INTERVAL" -gt 600 ] && POLL_INTERVAL=600
 }
 
 hpc_load_libs() {
     # Order matters: the km_* (kernel management platform) layers sit on
     # top of detector/safety/kernel_manager and must load after them.
-    for _lib in logger safety detector profile_manager thermal_manager \
-                ram_manager battery_manager graphics_manager kernel_manager webui game_detector monitor \
+    for _lib in logger safety detector profile_manager \
+                ram_manager graphics_manager kernel_manager webui game_detector monitor \
                 cleaner booster \
                 km_discover km_registry km_events km_monitor km_bench \
                 km_diag km_advise km_profiles magisk_sys plugin_loader; do
@@ -285,13 +273,10 @@ hpc_bootstrap() {
     # The registry is STRUCTURAL data (which sysfs paths exist, rw
     # permission, risk) - it only changes on reboot, kernel-module
     # load or ROM updates, so a few minutes of age is harmless.
-    # The CGI only scans when the registry is older than HPC_REG_TTL;
-    # the service (POLL_INTERVAL cadence) refreshes it at TTL-60, so a
-    # live WebUI poll essentially never pays the scan cost. (Before
-    # this was aligned, the service scanned every 10 ticks (~7 min)
-    # while the CGI went stale after 60 s - so for ~6 min out of every
-    # 7, every 3 s WebUI poll ran a full capability scan and the UI
-    # felt slow.)
+    # The CGI only scans when the registry is older than HPC_REG_TTL.
+    # (v1.12.4 manual-only: there is no background service refreshing
+    # it any more, so a stale registry is rescanned when the user
+    # next opens the WebUI or runs a command - never on a timer.)
     if [ "${HPC_KM_SCAN_FORCE:-0}" = "1" ]; then
         km_caps_scan
     else

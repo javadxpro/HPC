@@ -112,7 +112,7 @@ jnum() {
 # The curated built-in profile set (v1.12.0). User-created profiles are
 # handled separately (kmprof), this list only guards the built-in name
 # -> path mapping.
-HPC_VALID_PROFILES="overclock gaming120 gaming90 performance balanced battery_saver longevity"
+HPC_VALID_PROFILES="overclock gaming120 gaming90 performance balanced battery_saver longevity none"
 
 valid_profile() {
     case "$1" in
@@ -184,8 +184,6 @@ api_renderer() {
 # ---------------------------------------------------------------- status
 api_status() {
     _temp=$(thermal_read 2>/dev/null)
-    _tstate=$(thermal_get_state 2>/dev/null)
-    _tstep=$(thermal_get_step 2>/dev/null)
     _prof=$(current_profile 2>/dev/null)
     _cap=$(battery_capacity 2>/dev/null)
     _btemp=$(battery_temp_c 2>/dev/null)
@@ -213,8 +211,6 @@ api_status() {
     printf '"profile":%s,'      "$(jstr "$_prof")"
     printf '"game":%s,'         "$(jstr "$_game")"
     printf '"soc_temp":%s,'     "$(jnum "$_temp")"
-    printf '"thermal_state":%s,' "$(jstr "$_tstate")"
-    printf '"thermal_step":%s,' "$(jnum "$_tstep")"
     printf '"battery":%s,'      "$(jnum "$_cap")"
     printf '"battery_temp":%s,' "$(jnum "$_btemp")"
     printf '"charging":%s,'     "$_chg"
@@ -243,14 +239,11 @@ api_profiles() {
         _desc=$(grep '^PROFILE_DESC=' "$_f" 2>/dev/null | cut -d'"' -f2)
         _cmaxp=$(grep '^CPU_MAX_PERCENT=' "$_f" 2>/dev/null | cut -d= -f2)
         _cminp=$(grep '^CPU_MIN_PERCENT=' "$_f" 2>/dev/null | cut -d= -f2)
-        _tw=$(grep '^TEMP_WARM=' "$_f" 2>/dev/null | cut -d= -f2)
-        _th=$(grep '^TEMP_HOT=' "$_f" 2>/dev/null | cut -d= -f2)
         [ "$_first" -eq 1 ] || printf ','
         _first=0
-        printf '{"id":%s,"desc":%s,"cpu_max":%s,"cpu_min":%s,"warm":%s,"hot":%s}' \
+        printf '{"id":%s,"desc":%s,"cpu_max":%s,"cpu_min":%s}' \
             "$(jstr "$_n")" "$(jstr "$_desc")" \
-            "$(jnum "$_cmaxp")" "$(jnum "$_cminp")" \
-            "$(jnum "$_tw")" "$(jnum "$_th")"
+            "$(jnum "$_cmaxp")" "$(jnum "$_cminp")" 
     done
     printf ']}'
 }
@@ -284,8 +277,10 @@ api_kernel() {
 
 # --------------------------------------------------------------- games
 api_games() {
-    printf '{"auto":%s,"profile":%s,"packages":[' \
-        "$([ "${AUTO_GAME_MODE:-1}" = "1" ] && echo true || echo false)" \
+    # Manual-only (v1.12.4): there is no automatic game detection any
+    # more. This just reports the configured manual game profile and
+    # package list for the UI.
+    printf '{"profile":%s,"packages":[' \
         "$(jstr "${GAME_PROFILE:-performance}")"
     _first=1
     for _p in ${GAME_PACKAGES:-}; do
@@ -306,10 +301,11 @@ api_set_profile() {
     _asp_req=$(qs_get value)
     valid_profile "$_asp_req" || {
         printf '{"ok":false,"error":"unknown profile"}'; return; }
-    _asp_eff=$(battery_adjust_profile "$_asp_req")
+    # Manual-only: the requested profile is applied verbatim.
+    _asp_eff="$_asp_req"
     apply_profile "$_asp_eff" quiet >/dev/null 2>&1
-    # Per-key persistence: if MODE= is missing, sed would no-op and the
-    # service hot-reload would bounce the profile back to the default.
+    # Per-key persistence: MODE= is the default an explicit reload
+    # applies; if the key is missing, sed would no-op.
     if [ -f "$HPC_CONFIG" ]; then
         if grep -q '^MODE=' "$HPC_CONFIG" 2>/dev/null; then
             _asp_tmp="$HPC_CONFIG.tmp.$$"
@@ -353,8 +349,7 @@ api_tune() {
     # Whitelist: only tunables we understand may be written from the web.
     case "$_tn_key" in
         CPU_MAX_PERCENT|CPU_MIN_PERCENT|GPU_MAX_PERCENT|GPU_MIN_PERCENT|\
-        TEMP_WARM|TEMP_HOT|TEMP_CRITICAL|\
-        GPU_IDLE_TIMER|POLL_INTERVAL|SCHED_LATENCY_NS|\
+        GPU_IDLE_TIMER|SCHED_LATENCY_NS|\
         IO_READ_AHEAD_KB|VM_SWAPPINESS) ;;
         *) printf '{"ok":false,"error":"key not tunable"}'; return ;;
     esac
@@ -367,13 +362,6 @@ api_tune() {
             [ "$_tn_val" -gt 100 ] && _tn_val=100 ;;
         CPU_MIN_PERCENT|GPU_MIN_PERCENT)
             [ "$_tn_val" -gt 60 ] && _tn_val=60 ;;
-        TEMP_WARM|TEMP_HOT|TEMP_CRITICAL)
-            [ "$_tn_val" -lt 35 ] && _tn_val=35
-            # Never allow a threshold above the kernel's own throttle range.
-            [ "$_tn_val" -gt 85 ] && _tn_val=85 ;;
-        POLL_INTERVAL)
-            [ "$_tn_val" -lt 15 ] && _tn_val=15
-            [ "$_tn_val" -gt 300 ] && _tn_val=300 ;;
         VM_SWAPPINESS)
             [ "$_tn_val" -gt 200 ] && _tn_val=200 ;;
     esac
@@ -411,8 +399,7 @@ api_profile_detail() {
     printf '{"ok":true,"values":{'
     _first=1
     for _k in CPU_MAX_PERCENT CPU_MIN_PERCENT GPU_MAX_PERCENT GPU_MIN_PERCENT \
-              TEMP_WARM TEMP_HOT TEMP_CRITICAL \
-              GPU_IDLE_TIMER POLL_INTERVAL VM_SWAPPINESS IO_READ_AHEAD_KB; do
+              GPU_IDLE_TIMER VM_SWAPPINESS IO_READ_AHEAD_KB; do
         _v=$(grep "^$_k=" "$_f" 2>/dev/null | cut -d= -f2 | tr -d ' ')
         [ -n "$_v" ] || continue
         [ "$_first" -eq 1 ] || printf ','

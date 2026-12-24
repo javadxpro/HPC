@@ -58,6 +58,15 @@ current_profile() {
     [ -f "$HPC_CURRENT" ] && read_node "$HPC_CURRENT" || printf 'unknown'
 }
 
+# Is the active profile the passive «هیچ» (none) profile? Checks both
+# the sourced flag (same-process applies) and the on-disk current
+# profile (a switch made by another process - the WebUI CGI, a
+# manual hpc.sh call - never updates this shell's variables).
+profile_is_passive() {
+    [ "${HPC_PROFILE_PASSIVE:-0}" = "1" ] && return 0
+    [ "$(current_profile 2>/dev/null)" = "none" ]
+}
+
 # ----------------------------------------------------------------------
 # CPU
 # ----------------------------------------------------------------------
@@ -285,8 +294,35 @@ apply_profile() {
         return 1
     fi
 
+    # Passive flag defaults off before sourcing: profiles are sourced
+    # into a long-lived shell in some paths, and a stale =1 from an
+    # earlier «هیچ» apply must never leak into the next profile.
+    HPC_PROFILE_PASSIVE=0
     # shellcheck source=/dev/null
     . "$_f"
+
+    # --- passive profile («هیچ» / none): hand everything to the OS ---
+    # Restore every value HPC changed earlier (sysfs backups, graphics
+    # properties, booster settings), clear transient session state,
+    # and write NO tuning values. This is the same restore path as
+    # `hpc.sh reset` / uninstall, minus re-applying a baseline.
+    if [ "${HPC_PROFILE_PASSIVE:-0}" = "1" ]; then
+        log_info "applying profile: $_name (passive - handing control to the OS)"
+        command -v restore_all >/dev/null 2>&1 && restore_all
+        command -v gfx_restore_props >/dev/null 2>&1 && gfx_restore_props
+        command -v booster_restore_settings >/dev/null 2>&1 && booster_restore_settings
+        rm -f "$HPC_STATE/game_pid" "$HPC_STATE/game_pkg" \
+              "$HPC_STATE/pre_game_profile" \
+              "$HPC_STATE/thermal_step" "$HPC_STATE/thermal_state" 2>/dev/null
+        [ -n "${HPC_BACKUP:-}" ] && : >"$HPC_BACKUP" 2>/dev/null
+
+        _prev=$(current_profile)
+        [ "$_prev" != "$_name" ] && printf '%s' "$_prev" >"$HPC_PREVIOUS" 2>/dev/null
+        printf '%s' "$_name" >"$HPC_CURRENT" 2>/dev/null
+
+        [ "$_quiet" = "quiet" ] || log_info "profile active: $_name (passive, OS-native)"
+        return 0
+    fi
 
     log_info "applying profile: $_name"
 

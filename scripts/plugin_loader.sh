@@ -99,14 +99,3 @@ hpc_load_plugins() {
     done
     return 0
 }
-
-# service-loop hook: call each active plugin's tick function, if any
-hpc_tick_plugins() {
-    for _pt in $(km_plugin_names); do
-        _ptfn="hpc_tick_${_pt}"
-        if command -v "$_ptfn" >/dev/null 2>&1; then
-            "$_ptfn" 2>/dev/null || log_warn "plugin tick failed: $_pt"
-        fi
-    done
-    return 0
-}
